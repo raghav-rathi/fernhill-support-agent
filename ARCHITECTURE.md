@@ -289,10 +289,19 @@ The drawer reads the same state as the chat. Per turn it shows end-to-end time, 
 
 Cost is computed where it arises. Model calls are tokens times the configured price. The reranker reports its own cost per search. Speech is minutes heard and characters spoken at list prices. A call that was cut short reports no usage, so it is counted at a fixed amount and not at zero: stopping turns is no way around the budget.
 
+## Visitors' own keys
+
+With `BYOK=true` the deployment holds no model or speech key. A visitor sends keys over the conversation's socket, and the server builds that conversation's models on them: agent, fallback, judge, and on OpenRouter the hosted reranker. The graph, the tools, the database, the embedder and the local reranker are shared as before. Only the models differ per conversation.
+
+- The keys live in the conversation's hub, in memory, and go with it. A page that comes back sends them again, and a check is remembered for ten minutes under a keyed digest that holds no key.
+- The check runs before anything else does: the provider's key endpoint or list of models, then one short request to each model of the kind it will get. Its answer names what the conversation runs on, or each problem in words.
+- A visitor picks a provider from a list on the server. The server never sends a key to an address a visitor chose.
+- The settings drop every key and budget of the deployment's own when they load, so no path can fall back on them. Until keys are set the conversation's models are stand-ins that refuse every call, and a message is turned down with `keys_needed`.
+
 ## Deployment and continuous integration
 
-- Frontend on Vercel, a static build that Vercel makes from the `frontend` folder on every push to `main`. The only setting is the backend's address, read at build time. A content security policy names that address as the only place the page may connect to.
-- Backend on Railway, from the repo's `Dockerfile`, deployed by hand. The image runs as a user that owns nothing but the model cache. Starting applies the migrations and loads the help center under an advisory lock, so two containers that start together do the work once. `/health` answers once the database is reachable and the embedding model is loaded.
+- Frontend on Vercel, a static build that Vercel makes from the `frontend` folder on every push to `main`. The only setting is the backend's address, read at build time. A content security policy names that address as the only place the page may connect to. The `byok` branch's frontend is a Vercel project of its own, deployed by hand.
+- Backend on Railway, from the repo's `Dockerfile`, deployed by hand. The image runs as a user that owns nothing but the model cache. Starting applies the migrations and loads the help center under an advisory lock, so two containers that start together do the work once. `/health` answers once the database is reachable and the embedding model is loaded. The `byok` branch's backend runs in a Railway project of its own, with its own database.
 - Postgres on Railway, the `pgvector/pgvector:pg17` image with a volume.
 - CI on every push, three jobs: backend lint and tests against a pgvector service, frontend type check, lint, tests and build, and a start of the image in 1 GB that checks it is healthy, not root and serves no API docs.
 

@@ -39,6 +39,9 @@ class Stream {
       resumable: false,
       fault_injection: false,
       voice: false,
+      byok: false,
+      providers: [],
+      keys: null,
       ...extra,
     });
   }

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
+import httpx
 import psycopg
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -20,10 +21,11 @@ from supportagent.agent.early import EarlyCall
 from supportagent.agent.graph import build_graph
 from supportagent.agent.judge import Judge, LLMJudge
 from supportagent.config import ModelSettings, Settings
-from supportagent.kb.factory import make_embedder, make_reranker
+from supportagent.kb.factory import HOSTED, make_embedder, make_reranker
 from supportagent.kb.hosted import MissingKey
 from supportagent.kb.retrieval import Retriever
 from supportagent.llm.client import LLMPolicy, ResilientLLM
+from supportagent.llm.errors import Failure, ModelFault
 from supportagent.llm.faults import FaultPlan
 from supportagent.llm.openai_model import OpenAIChatModel
 from supportagent.llm.pricing import Price
@@ -39,7 +41,11 @@ class NotConfigured(Exception):
     """A setting the app cannot run without is missing."""
 
 
-def build_model(settings: Settings, spec: ModelSettings) -> OpenAIChatModel:
+def build_model(
+    settings: Settings, spec: ModelSettings, http_client: httpx.AsyncClient | None = None
+) -> OpenAIChatModel:
+    """A chat model from its settings. On a deployment where visitors bring their keys the
+    settings hold no key, and only a spec that carries the visitor's builds."""
     key = spec.api_key or settings.openrouter_api_key
     if key is None:
         raise NotConfigured(f"no API key for {spec.model}: set its API_KEY or OPENROUTER_API_KEY")
@@ -57,7 +63,31 @@ def build_model(settings: Settings, spec: ModelSettings) -> OpenAIChatModel:
         silence_timeout_s=max(
             60.0, settings.llm_first_token_timeout_s + 10.0, settings.llm_stall_timeout_s + 10.0
         ),
+        http_client=http_client,
     )
+
+
+class NoKeyModel:
+    """A model with no key behind it: every call is refused, as by a provider that says no.
+
+    A deployment where visitors bring their own keys starts with these in every slot. A
+    conversation gets real models once its visitor's keys have passed their check, and the hub
+    refuses a turn before that. These are there in case something calls a model anyway: it gets
+    a refusal, never a key of the deployment's.
+    """
+
+    price = None
+
+    def __init__(self, name: str = "no key") -> None:
+        self.name = name
+
+    async def stream(
+        self, messages: Sequence[Any], tools: Sequence[Any] | None, json_schema: Any = None
+    ) -> AsyncIterator[Any]:
+        raise ModelFault(
+            Failure("rejected", retryable=False, detail="no API key for this conversation")
+        )
+        yield  # unreachable: it makes this an async generator, as a model's stream is
 
 
 def llm_policy(settings: Settings) -> LLMPolicy:
@@ -71,13 +101,35 @@ def llm_policy(settings: Settings) -> LLMPolicy:
 
 
 def _retriever(settings: Settings) -> Retriever:
+    reranker = local_reranker(settings) if settings.byok else settings.rerank_model
     try:
         return Retriever(
-            make_embedder(settings.embed_model, settings),
-            make_reranker(settings.rerank_model, settings),
+            make_embedder(settings.embed_model, settings), make_reranker(reranker, settings)
         )
     except MissingKey as exc:
         raise NotConfigured(str(exc)) from exc
+
+
+def local_reranker(settings: Settings) -> str:
+    """The reranker that runs in this process for visitors who bring their own keys.
+
+    It is the configured one when that runs here. A hosted one needs a key, which only a
+    visitor on its provider has, so everybody else gets the local model of their own setting.
+    """
+    hosted = settings.rerank_model.startswith(HOSTED)
+    return settings.byok_local_rerank_model if hosted else settings.rerank_model
+
+
+def local_gate(settings: Settings) -> Gate:
+    """The gate for scores of `local_reranker`. Thresholds belong to the reranker they were
+    calibrated on."""
+    if settings.rerank_model.startswith(HOSTED):
+        return Gate(
+            low=settings.byok_local_gate_low,
+            high=settings.byok_local_gate_high,
+            gap=settings.byok_local_gate_gap,
+        )
+    return Gate(low=settings.gate_low, high=settings.gate_high, gap=settings.gate_gap)
 
 
 async def _require_current_vectors(pool: AsyncConnectionPool, embed_model: str) -> None:
@@ -163,19 +215,30 @@ class Runtime:
 
 @asynccontextmanager
 async def open_runtime(settings: Settings) -> AsyncIterator[Runtime]:
-    if settings.llm is None:
-        raise NotConfigured("no agent model: set LLM__MODEL")
-    if settings.judge is None and not settings.allow_unchecked_answers:
-        raise NotConfigured(
-            "no grounding judge: set JUDGE__MODEL, or ALLOW_UNCHECKED_ANSWERS=true to run without"
-        )
     shared = {"capture_prompts": settings.capture_prompts, "policy": llm_policy(settings)}
-    models = [build_model(settings, settings.llm)]
-    if settings.fallback:
-        models.append(build_model(settings, settings.fallback))
-    judge = None
-    if settings.judge:
-        judge = LLMJudge(ResilientLLM([build_model(settings, settings.judge)], **shared))
+    if settings.byok:
+        # No keys of our own: every slot refuses, and each conversation gets models on its
+        # visitor's keys, see byok.py. The local reranker and its gate serve the conversations
+        # whose provider has no reranker for us.
+        llm = ResilientLLM([NoKeyModel()], **shared)
+        judge: Judge | None = LLMJudge(ResilientLLM([NoKeyModel()], **shared))
+        gate = local_gate(settings)
+    else:
+        if settings.llm is None:
+            raise NotConfigured("no agent model: set LLM__MODEL")
+        if settings.judge is None and not settings.allow_unchecked_answers:
+            raise NotConfigured(
+                "no grounding judge: set JUDGE__MODEL, or ALLOW_UNCHECKED_ANSWERS=true to run "
+                "without"
+            )
+        models = [build_model(settings, settings.llm)]
+        if settings.fallback:
+            models.append(build_model(settings, settings.fallback))
+        llm = ResilientLLM(models, **shared)
+        judge = None
+        if settings.judge:
+            judge = LLMJudge(ResilientLLM([build_model(settings, settings.judge)], **shared))
+        gate = Gate(low=settings.gate_low, high=settings.gate_high, gap=settings.gate_gap)
     retriever = _retriever(settings)
 
     await db.migrate(settings.database_url)
@@ -189,9 +252,9 @@ async def open_runtime(settings: Settings) -> AsyncIterator[Runtime]:
             pool=pool,
             graph=build_graph(checkpointer),
             retriever=retriever,
-            llm=ResilientLLM(models, **shared),
+            llm=llm,
             judge=judge,
-            gate=Gate(low=settings.gate_low, high=settings.gate_high, gap=settings.gate_gap),
+            gate=gate,
             checkpointer=checkpointer,
             secret_key=settings.secret_key.get_secret_value() if settings.secret_key else None,
         )

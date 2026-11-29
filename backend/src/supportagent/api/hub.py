@@ -27,7 +27,7 @@ from supportagent.agent.tools import TOOL_NAMES, TOOLS
 from supportagent.api.protocol import FaultInject
 from supportagent.desk.bus import DeskBus
 from supportagent.eventlog import EventLog, SessionGone, TurnInProgress
-from supportagent.events import NOT_STREAMED, TURN_ENDED, ProtocolError, TurnFailed
+from supportagent.events import NOT_STREAMED, TURN_ENDED, KeyState, ProtocolError, TurnFailed
 from supportagent.llm import faults as presets
 from supportagent.llm.faults import MAX_PENDING, FaultPlan
 from supportagent.runtime import Runtime
@@ -127,7 +127,13 @@ class SessionHub:
         desk: DeskBus | None = None,
         workspace: str | None = None,
     ) -> None:
-        self.rt = rt
+        self._base = rt
+        # On a deployment where visitors bring their own keys: this conversation's runtime on
+        # its visitor's keys, what it runs on in words, and the key voice uses. All three live
+        # in memory only, with this hub, and go when it is let go. See byok.py.
+        self._keyed: Runtime | None = None
+        self.keys: KeyState | None = None
+        self.speech_key: str | None = None
         self.log = log
         self.turns = turns  # customer messages so far, for the limit per conversation
         self.session_id = log.session_id
@@ -150,6 +156,31 @@ class SessionHub:
         self.desk = desk  # where the open service desks hear of this session's tickets
         self.workspace = workspace  # the workspace this conversation is in, hashed, if any
         self._ticket_ids: set[str] = set()  # the tickets this hub has seen opened
+
+    @property
+    def rt(self) -> Runtime:
+        """What this conversation runs on: the deployment's runtime, or one on the visitor's keys."""
+        return self._keyed or self._base
+
+    @property
+    def key_state(self) -> KeyState:
+        return self.keys or KeyState(ready=False)
+
+    @property
+    def key_ready(self) -> bool:
+        return self.keys is not None and self.keys.ready
+
+    def use_keys(self, keyed: Runtime, state: KeyState, speech_key: str | None) -> None:
+        """Run from now on with models on the visitor's keys. A turn that runs keeps its own."""
+        self._keyed, self.keys, self.speech_key = keyed, state, speech_key
+
+    def forget_keys(self) -> None:
+        self._keyed, self.keys, self.speech_key = None, None, None
+
+    def broadcast(self, event: BaseModel) -> None:
+        """Send an event that is not part of the stored stream to every client of this hub."""
+        for subscriber in self._subscribers:
+            subscriber.offer(event)
 
     def _publish(self, event: BaseModel) -> None:
         if event.type == "escalation.created" and self.desk is not None:

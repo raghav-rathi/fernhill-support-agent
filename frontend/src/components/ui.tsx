@@ -120,6 +120,12 @@ const GLYPHS = {
   ),
   dot: <circle cx="8" cy="8" r="2.5" fill="currentColor" stroke="none" />,
   down: <path d="M3.5 6.5L8 11l4.5-4.5" />,
+  key: (
+    <>
+      <circle cx="5.5" cy="10.5" r="3" />
+      <path d="M7.6 8.4L13 3M10.8 5.2l1.7 1.7M9.2 6.8l1.2 1.2" />
+    </>
+  ),
 } as const;
 
 export type GlyphName = keyof typeof GLYPHS;

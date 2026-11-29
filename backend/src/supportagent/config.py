@@ -59,6 +59,27 @@ def same_model(a: ModelSettings, b: ModelSettings, default_base_url: str) -> boo
     return a.model == b.model and where(a) == where(b)
 
 
+class ByokProvider(BaseModel):
+    """A chat provider a visitor may bring a key for, on a deployment with BYOK=true.
+
+    The server sends requests to `base_url` with the visitor's key, so the list is the server's
+    to hold. A visitor picks an entry from it and never types an address.
+    """
+
+    id: str = Field(pattern=r"^[a-z0-9-]{1,32}$")
+    label: str
+    base_url: str
+    key_url: str  # where a visitor gets a key
+    agent_model: str = ""  # suggested to the visitor. Empty on OpenRouter: LLM__MODEL is used
+    judge_model: str = ""  # the same, from JUDGE__MODEL
+    # OpenRouter publishes every model with its prices and parameters, and serves the reranker
+    # the scope gate was calibrated on. Another provider gets the reranker of this process and
+    # no prices, so the drawer shows no cost.
+    openrouter: bool = False
+    judge_json_schema: bool = True  # the provider holds a reply to a JSON schema
+    measured: bool = False  # this project's evals ran on it
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_ignore_empty=True,
@@ -81,6 +102,25 @@ class Settings(BaseSettings):
     judge: ModelSettings | None = None  # checks answers against evidence
     # Without a judge every answer goes out unchecked. Only a development setup may ask for that.
     allow_unchecked_answers: bool = False
+
+    # Bring your own key. The deployment holds no model or speech key of its own: a visitor
+    # sends theirs from the page, and the conversation runs on them, see byok.py. With this on,
+    # OPENROUTER_API_KEY, DEEPGRAM_API_KEY and any API_KEY of a model are dropped when the
+    # settings load, and so are the two daily budgets, which guard spending the operator pays
+    # for. LLM__, FALLBACK__ and JUDGE__ name what a visitor on OpenRouter gets unless they pick
+    # other models.
+    byok: bool = False
+    byok_providers: list[ByokProvider] | None = None  # None: the list in byok.py
+    # The reranker for visitors on a provider other than OpenRouter. It runs in this process, and
+    # the gate on its scores has thresholds of its own, calibrated for it.
+    byok_local_rerank_model: str = "Xenova/ms-marco-MiniLM-L-12-v2"
+    byok_local_gate_low: float = -4.0
+    byok_local_gate_high: float = 2.0
+    byok_local_gate_gap: float = Field(default=3.0, gt=0)
+    # Keys checked against their provider, per address and hour. Keys the server checked a few
+    # minutes ago are not checked again and not counted: a page that reconnects sends its keys
+    # again. The limit stops the server from being used to test keys found somewhere.
+    byok_checks_per_hour: int = Field(default=20, gt=0)
 
     # How long a model call may take before it counts as failed. The defaults suit a hosted
     # model. A local model that has to load its weights first needs longer limits.
@@ -187,6 +227,28 @@ class Settings(BaseSettings):
             raise ValueError("GATE_LOW must not be above GATE_HIGH")
         if self.gate_gap <= 0:
             raise ValueError("GATE_GAP must be positive")
+        return self
+
+    @model_validator(mode="after")
+    def _keys_of_our_own(self) -> Self:
+        """On a deployment where visitors bring their keys, the deployment's own are never used.
+
+        They are dropped here, so no code path can fall back on them. The help center is
+        embedded once for everybody, with no visitor's key, so the embedder has to run here.
+        """
+        if not self.byok:
+            return self
+        if self.embed_model.startswith("openrouter:"):
+            raise ValueError("BYOK needs an EMBED_MODEL that runs in this process")
+        if self.byok_local_gate_low > self.byok_local_gate_high:
+            raise ValueError("BYOK_LOCAL_GATE_LOW must not be above BYOK_LOCAL_GATE_HIGH")
+        self.openrouter_api_key = None
+        self.deepgram_api_key = None
+        for spec in (self.llm, self.fallback, self.judge):
+            if spec is not None:
+                spec.api_key = None
+        self.daily_budget_usd = None
+        self.daily_speech_budget_usd = None
         return self
 
 

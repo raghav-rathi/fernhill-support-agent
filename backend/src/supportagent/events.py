@@ -4,11 +4,11 @@ One ordered stream per session carries chat tokens, tool steps, guardrail decisi
 usage. The chat UI, the voice adapter and the observability drawer all read the same stream. The
 session adds `seq`, `ts` and `turn_id` when it publishes an event, after masking any PIN in it.
 
-`session.ready`, `session.caught_up`, `error`, `trace.list` and `passage.detail` answer a client
-directly. They are not part of the stored stream and keep `seq` 0. So do the voice messages that
-only the connection with the microphone needs: `voice.started`, `voice.stopped`, `voice.state`,
-`voice.playback` and `stt.partial`. Audio itself travels as binary frames next to these, in both
-directions.
+`session.ready`, `session.caught_up`, `error`, `trace.list`, `passage.detail` and `keys.status`
+answer a client directly. They are not part of the stored stream and keep `seq` 0. So do the
+voice messages that only the connection with the microphone needs: `voice.started`,
+`voice.stopped`, `voice.state`, `voice.playback` and `stt.partial`. Audio itself travels as
+binary frames next to these, in both directions.
 
 `llm.trace` is stored and numbered but not streamed: a prompt trace is most of a turn's bytes and
 only the observability drawer reads it, so a client asks for the traces of a turn when it
@@ -94,6 +94,45 @@ class _Event(BaseModel):
     turn_id: str | None = None
 
 
+class ProviderOption(BaseModel):
+    """A chat provider a visitor may bring a key for, as the page offers it."""
+
+    id: str
+    label: str
+    key_url: str  # where to get a key
+    agent_model: str  # suggested
+    judge_model: str  # suggested
+    hosted_reranker: bool  # search uses the reranker the scope gate was calibrated on
+    measured: bool  # this project's evals ran on it
+
+
+class KeyState(BaseModel):
+    """What a conversation runs on, where visitors bring their own keys. No key is in here."""
+
+    ready: bool  # a chat key passed its check, so turns can run
+    provider: str | None = None
+    agent_model: str | None = None
+    fallback_model: str | None = None
+    judge_model: str | None = None
+    # hosted: OpenRouter's reranker, on the visitor's key. local: the small one on the server.
+    reranker: Literal["hosted", "local"] | None = None
+    voice: bool = False  # a Deepgram key passed its check
+    credit_usd: float | None = None  # what the provider says is left on the key, when it says
+    notes: list[str] = []  # what the visitor should know about this setup
+
+
+class KeysStatus(_Event):
+    """The answer to `keys.set` and `keys.clear`, and news of keys set in another window.
+
+    `problems` says why the keys just sent were not taken. The conversation then runs on what
+    it ran on before, which `state` describes.
+    """
+
+    type: Literal["keys.status"] = "keys.status"
+    state: KeyState
+    problems: list[str] = []
+
+
 class SessionReady(_Event):
     """The reply to a client's hello. Events after `last_seq` follow if the client missed any."""
 
@@ -106,6 +145,11 @@ class SessionReady(_Event):
     resumable: bool  # the last turn stopped early and `turn.retry` will pick it up
     fault_injection: bool = False  # this server acts on `fault.inject`, so a UI may offer it
     voice: bool = False  # this server can listen and speak, so a UI may offer the microphone
+    # This server holds no keys of its own: the visitor sends theirs with `keys.set`, and
+    # `keys` says what the conversation runs on until then. None when no key is set.
+    byok: bool = False
+    providers: list[ProviderOption] = []
+    keys: KeyState | None = None
 
 
 class SessionCaughtUp(_Event):
@@ -137,6 +181,7 @@ class ProtocolError(_Event):
         "session_expired",
         "not_found",
         "voice_unavailable",
+        "keys_needed",
     ]
     message: str
     client_id: str | None = None
@@ -393,6 +438,7 @@ class TurnFailed(_Event):
     message: str
     retryable: bool
     total_ms: float = 0.0
+    status: int | None = None  # the HTTP status of the provider's last refusal, if it gave one
 
 
 class TurnInterrupted(_Event):
@@ -555,7 +601,8 @@ AnyEvent = Annotated[
     | VoiceStopped
     | VoiceState
     | VoicePlayback
-    | SttPartial,
+    | SttPartial
+    | KeysStatus,
     Field(discriminator="type"),
 ]
 

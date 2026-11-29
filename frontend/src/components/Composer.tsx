@@ -1,4 +1,4 @@
-import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, type Ref, useEffect, useRef, useState } from "react";
 
 import { ACCOUNTS, type DemoAccount } from "@/lib/demo";
 
@@ -27,6 +27,12 @@ interface Props {
    * is starting the toggle waits. End voice in the voice panel cancels a start.
    */
   voice: { on: boolean; starting: boolean; ready: boolean; onToggle: () => void } | null;
+  /**
+   * On a server where visitors bring their own keys: the provider the conversation runs on, or
+   * null before a key has been taken, and how to open the keys dialog. Null on other servers.
+   */
+  keys: { label: string | null; onOpen: () => void } | null;
+  keysButton?: Ref<HTMLButtonElement>; // focus comes back here when the keys dialog closes
 }
 
 function AccountMenu({ onPick }: { onPick: (account: DemoAccount) => void }) {
@@ -112,7 +118,7 @@ function AccountMenu({ onPick }: { onPick: (account: DemoAccount) => void }) {
   );
 }
 
-export function Composer({ ready, busy, onSend, onStop, restored, picked, onAccount, voice }: Props) {
+export function Composer({ ready, busy, onSend, onStop, restored, picked, onAccount, voice, keys, keysButton }: Props) {
   const [text, setText] = useState("");
   const field = useRef<HTMLTextAreaElement>(null);
   const sendable = ready && text.trim().length > 0;
@@ -206,7 +212,24 @@ export function Composer({ ready, busy, onSend, onStop, restored, picked, onAcco
         )}
       </form>
       <div className="mt-8 flex flex-wrap items-center justify-between gap-x-16 gap-y-4">
-        <AccountMenu onPick={onAccount} />
+        <div className="flex flex-wrap items-center gap-4">
+          <AccountMenu onPick={onAccount} />
+          {keys ? (
+            <button
+              ref={keysButton}
+              type="button"
+              onClick={keys.onOpen}
+              aria-haspopup="dialog"
+              className={`label-mono flex h-28 items-center gap-8 rounded-md px-8 hover:bg-hairline/70 hover:text-obsidian ${
+                keys.label ? "text-stone" : "text-obsidian"
+              }`}
+            >
+              <Glyph name="key" />
+              {keys.label ? `Key · ${keys.label}` : "Add your key"}
+              {keys.label ? <span className="size-6 rounded-full bg-terminal-green" aria-hidden="true" /> : null}
+            </button>
+          ) : null}
+        </div>
         <p className="text-caption text-stone">A demo for an invented company. Do not enter real personal data.</p>
       </div>
     </div>

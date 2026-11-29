@@ -53,6 +53,7 @@ class Failure:
     retryable: bool  # worth another attempt on the same model
     retry_after_s: float | None = None
     detail: str = ""
+    status: int | None = None  # the provider's HTTP status, when it answered with one
 
 
 class ModelFault(Exception):
@@ -127,16 +128,16 @@ def _from_status(exc: openai.APIStatusError) -> Failure:
     status = exc.status_code
     detail = f"HTTP {status}"
     if status == 402:
-        return Failure("quota", retryable=False, detail=detail)
+        return Failure("quota", retryable=False, detail=detail, status=status)
     if status == 429:
         if _is_billing(exc):
-            return Failure("quota", retryable=False, detail=detail)
-        return Failure("rate_limited", True, _retry_after(exc), detail)
+            return Failure("quota", retryable=False, detail=detail, status=status)
+        return Failure("rate_limited", True, _retry_after(exc), detail, status)
     if status == 408:
-        return Failure("timeout", True, _retry_after(exc), detail)
+        return Failure("timeout", True, _retry_after(exc), detail, status)
     if status in _RETRYABLE_STATUS:
-        return Failure("server_error", True, _retry_after(exc), detail)
-    return Failure("rejected", retryable=False, detail=detail)
+        return Failure("server_error", True, _retry_after(exc), detail, status)
+    return Failure("rejected", retryable=False, detail=detail, status=status)
 
 
 def _from_stream(exc: openai.APIError) -> Failure:

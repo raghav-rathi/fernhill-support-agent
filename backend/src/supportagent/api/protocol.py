@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field, SecretStr, TypeAdapter
 
 
 class Hello(BaseModel):
@@ -152,6 +152,32 @@ class VoiceInterrupt(BaseModel):
     epoch: int | None = Field(default=None, ge=0)
 
 
+class KeysSet(BaseModel):
+    """Run this conversation on the visitor's own keys, on a server that holds none of its own.
+
+    `provider` is the ID of one of the providers `session.ready` lists. An empty model name
+    takes that provider's suggestion. `deepgram_key` turns voice on, and is optional.
+
+    The server checks the keys with their providers and answers with `keys.status`: the state
+    the conversation now runs on, or the problems it found. The keys are in no answer, in
+    nothing stored and in no log. The server holds them in memory while a page has the
+    conversation open, so a page that reconnects sends them again.
+    """
+
+    type: Literal["keys.set"]
+    provider: str = Field(max_length=32)
+    api_key: SecretStr = Field(min_length=8, max_length=512)
+    agent_model: str = Field(default="", max_length=200)
+    judge_model: str = Field(default="", max_length=200)
+    deepgram_key: SecretStr | None = Field(default=None, min_length=8, max_length=512)
+
+
+class KeysClear(BaseModel):
+    """Forget this conversation's keys. A turn that runs on them is stopped."""
+
+    type: Literal["keys.clear"]
+
+
 ClientMessage = Annotated[
     Hello
     | UserMessage
@@ -163,7 +189,9 @@ ClientMessage = Annotated[
     | VoiceStart
     | VoiceStop
     | VoicePlayhead
-    | VoiceInterrupt,
+    | VoiceInterrupt
+    | KeysSet
+    | KeysClear,
     Field(discriminator="type"),
 ]
 

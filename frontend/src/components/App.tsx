@@ -5,6 +5,7 @@ import { flushSync } from "react-dom";
 
 import { type DemoAccount, credentials } from "@/lib/demo";
 import { useDesk } from "@/lib/desk";
+import { providerLabel } from "@/lib/keys";
 import { useSession } from "@/lib/session";
 import { type KeyFocus, stopKey, stopTarget } from "@/lib/stop";
 
@@ -12,6 +13,7 @@ import { Composer, type Incoming } from "./Composer";
 import { Conversation } from "./Conversation";
 import { Desk } from "./Desk";
 import { Drawer } from "./Drawer";
+import { KeysDialog } from "./KeysDialog";
 import { TopBar, type View } from "./TopBar";
 import { VoicePanel } from "./VoicePanel";
 import { Button, Glyph } from "./ui";
@@ -126,6 +128,28 @@ export function App() {
     setView("desk");
   };
   const overlay = drawerOpen && narrow; // the drawer covers the conversation
+  // The dialog for the visitor's own keys, on a server that holds none of its own. Focus goes
+  // back to the button under the message field when it closes.
+  const byok = state.byok;
+  const needKeys = byok.on && byok.keys?.ready !== true;
+  const [keysOpen, setKeysOpen] = useState(false);
+  const keysButton = useRef<HTMLButtonElement>(null);
+  const closeKeys = () => {
+    flushSync(() => setKeysOpen(false));
+    keysButton.current?.focus();
+  };
+  const covered = overlay || keysOpen; // the page behind takes no focus and no clicks
+  // Without a key nothing can run. A message typed in the field stays there, and one picked from
+  // a starter goes into the field, while the visitor gives a key.
+  const send = (text: string): boolean => {
+    if (!needKeys) return session.say(text);
+    setKeysOpen(true);
+    return false;
+  };
+  const sendOrKeep = (text: string) => {
+    if (send(text)) return;
+    if (needKeys) setPicked((before) => ({ text, n: (before?.n ?? 0) + 1 }));
+  };
   const voice = state.voice;
   const speech = session.voice;
   const voiceOn = voice.status !== "off";
@@ -180,7 +204,7 @@ export function App() {
         drawerToggle={drawerToggle}
         onToggleDrawer={() => (drawerOpen ? closeDrawer() : setDrawerOpen(true))}
         onStartOver={startOver}
-        inert={overlay}
+        inert={covered}
       />
       {view === "desk" ? (
         <Desk
@@ -189,15 +213,15 @@ export function App() {
           onSelect={setCaseKey}
           onTry={(text) => {
             setView("assistant");
-            session.say(text);
+            sendOrKeep(text);
           }}
         />
       ) : null}
       <div className="flex min-h-0 flex-1" hidden={view !== "assistant"}>
-        <main className="flex min-w-0 flex-1 flex-col" inert={overlay}>
+        <main className="flex min-w-0 flex-1 flex-col" inert={covered}>
           <Conversation
             state={state}
-            onSay={session.say}
+            onSay={sendOrKeep}
             onAccount={pickAccount}
             onRetry={session.retry}
             onPassage={session.requestPassage}
@@ -206,6 +230,7 @@ export function App() {
               setInspected(turnId);
               setDrawerOpen(true);
             }}
+            onKeys={() => setKeysOpen(true)}
           />
           {down || state.notice ? (
             <div className="mx-auto w-full max-w-760 px-24 pb-12 max-sm:px-16">
@@ -248,7 +273,7 @@ export function App() {
             // With voice on, the voice panel has the one Stop there is. It stops a typed turn as
             // well as a spoken reply.
             busy={online && state.busy && !voiceOn}
-            onSend={session.say}
+            onSend={send}
             onStop={session.cancel}
             restored={state.draft}
             picked={picked}
@@ -263,6 +288,8 @@ export function App() {
                   }
                 : null
             }
+            keys={byok.on ? { label: providerLabel(byok.keys, byok.providers), onOpen: () => setKeysOpen(true) } : null}
+            keysButton={keysButton}
           />
         </main>
         {drawerOpen ? (
@@ -280,6 +307,9 @@ export function App() {
           />
         ) : null}
       </div>
+      {keysOpen && byok.on ? (
+        <KeysDialog byok={byok} online={online} onSave={session.keys.set} onForget={session.keys.forget} onClose={closeKeys} />
+      ) : null}
     </div>
   );
 }

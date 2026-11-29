@@ -227,9 +227,16 @@ async def run_turn(
                 publish(part["data"])
             after = await rt.graph.aget_state(config)
         except LLMUnavailable as exc:
+            # The status of the last refusal says what to do: a key that was not accepted, an
+            # account out of credit or a model that does not exist is for the visitor to fix.
+            refused = [failure.status for failure in exc.failures if failure.status is not None]
             await end(
                 TurnFailed(
-                    code="llm_unavailable", message=str(exc), retryable=True, total_ms=elapsed_ms()
+                    code="llm_unavailable",
+                    message=str(exc),
+                    retryable=True,
+                    total_ms=elapsed_ms(),
+                    status=refused[-1] if refused else None,
                 )
             )
             return False

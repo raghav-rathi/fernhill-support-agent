@@ -7,6 +7,8 @@ An open-source AI customer support agent for chat and voice. It answers from you
 
 **[Try the live demo](https://fernhill-support.vercel.app)** · [Watch the walkthrough](https://github.com/raghav-rathi/fernhill-support-agent/releases/latest) · [Integration guide](docs/INTEGRATION.md) · [Architecture](ARCHITECTURE.md)
 
+> **This is the `byok` branch.** It runs the same agent on each visitor's own API keys, at **https://fernhill-support-byok.vercel.app**. That deployment holds no model or speech key, so a visit costs whoever runs it nothing but hosting. [Bring your own key](#bring-your-own-key) says how it works and what happens to a key. `main` and its demo run on the project's own keys.
+
 ![One message, four tool calls, one checked answer](docs/media/tool-chain.gif)
 
 The clip is the deployed demo in real time. One message, four tool calls, and an answer that a second model checked before it stood.
@@ -36,6 +38,35 @@ Open **https://fernhill-support.vercel.app** and click **Check the policy, then 
 3. Click **Refund above the limit**, then **Desk** in the top bar. Take the ticket, approve the refund, send a reply, and go back to the conversation.
 
 The page lists demo accounts under the message field. [docs/running.md](docs/running.md#a-five-minute-tour) has the full tour in nine steps.
+
+## Bring your own key
+
+`BYOK=true` turns a deployment into one that runs on its visitors' keys. When its settings load it drops every model and speech key it was given, and both daily budgets, so no code path can fall back on them. On the page, a visitor picks a provider, pastes a key and saves. Nothing runs before that.
+
+| Provider | Agent and judge, unless the visitor names others | Help center search | Measured here |
+|---|---|---|---|
+| OpenRouter | Gemma 4 31B, with GPT-6 Luna as the fallback, checked by Gemini 3.6 Flash: the bake-off's setup | Cohere rerank-5-pro on the visitor's key, with the gate's calibrated thresholds | Yes |
+| OpenAI | `gpt-6-luna`, checked by `gpt-6.1-terra` | A small reranker on the server, with looser thresholds | No |
+| Groq | `openai/gpt-oss-120b`, checked by `llama-3.3-70b-versatile` | The same small reranker | No |
+
+A Deepgram key turns voice on. Without one the assistant answers in text.
+
+What happens to a key:
+
+- The page keeps it in the browser: for the tab, or until the visitor forgets it if they tick the box. It sends it over the WebSocket each time it connects.
+- The server checks it before anything runs on it. First the provider's key endpoint or list of models, then one short request to the agent model with a tool and one to the judge under its JSON schema. A key without credit, a model the key may not use, or a model that turns down the requests this app makes is found there, and the page says which.
+- The key then lives in the server's memory, in the models of that one conversation, and goes when no page has the conversation open. It is sent only to the provider it was given for: a visitor picks a provider from the server's list and cannot give an address. It is written to no table, event, trace or log, and a test reads every table after a turn to check.
+- A check is remembered for ten minutes without the key, so a reload does not repeat it. An address may have 20 checks an hour.
+
+Who pays: every model call, rerank and second of speech goes on the visitor's account. On OpenRouter the drawer shows the cost from OpenRouter's prices. On the others it shows tokens and no cost. Whoever runs the deployment pays for the hosting.
+
+What is not the same as on `main`:
+
+- Only OpenRouter runs the measured setup. On OpenAI and Groq the agent has no fallback model, search uses a reranker that the evals showed does not hold the scope gate, and none of the evals ran.
+- No daily budget stops new turns. Each visitor spends their own money, and the limits per address still hold.
+- The key passes through the server. A visitor trusts this deployment with it the way they trust any hosted app that calls a model for them. The page asks for a key with a spending limit, to be deleted afterwards.
+
+[docs/running.md](docs/running.md#visitors-bring-their-own-keys) has the settings.
 
 ## Quick start
 

@@ -74,8 +74,13 @@ class SpeechConfig:
         """The speech setup of this deployment, or None when it has no key for it."""
         if settings.deepgram_api_key is None:
             return None
+        return cls.with_key(settings, settings.deepgram_api_key.get_secret_value())
+
+    @classmethod
+    def with_key(cls, settings: Settings, api_key: str) -> SpeechConfig:
+        """The speech setup of this deployment on one key: a visitor's, where they bring their own."""
         return cls(
-            api_key=settings.deepgram_api_key.get_secret_value(),
+            api_key=api_key,
             base_url=settings.deepgram_base_url.rstrip("/"),
             stt_model=settings.stt_model,
             tts_model=settings.tts_model,

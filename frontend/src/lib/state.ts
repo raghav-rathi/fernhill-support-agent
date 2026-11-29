@@ -8,10 +8,12 @@ import type {
   CaseUpdated,
   CustomerSummary,
   GuardrailVerdict,
+  KeyState,
   LlmFinished,
   LlmRetry,
   LlmTrace,
   PassageDetail,
+  ProviderOption,
   RetrievalHit,
   RetrievalResult,
   ServerEvent,
@@ -102,7 +104,7 @@ export interface Turn {
   retracted: string | null; // why a streamed answer was taken back
   verdict: GuardrailVerdict | null;
   tickets: Ticket[];
-  failure: { code: string; message: string; retryable: boolean } | null;
+  failure: { code: string; message: string; retryable: boolean; status: number | null } | null;
   resumable: boolean | null; // for a stopped turn: whether the server can pick it up
   finished: TurnFinished | null;
   totalMs: number | null;
@@ -178,9 +180,23 @@ export interface AppState {
    * Null cost when one of them reported none.
    */
   unusedCalls: { count: number; costUsd: number | null };
+  byok: Byok;
+}
+
+/**
+ * On a server that holds no keys of its own: what this conversation runs on, by the server's
+ * word. The keys themselves are not in the state. The page keeps them in browser storage.
+ */
+export interface Byok {
+  on: boolean; // visitors bring their own keys to this server
+  providers: ProviderOption[];
+  keys: KeyState | null; // what the conversation runs on. Null until a key has been taken
+  checking: boolean; // keys are on their way to the server, or with their providers
+  problems: string[]; // why the keys sent last were not taken
 }
 
 const noVoice: Voice = { offered: false, status: "off", activity: null, partial: "", bargeIn: true, notice: null };
+const noByok: Byok = { on: false, providers: [], keys: null, checking: false, problems: [] };
 
 export const initialState: AppState = {
   connection: "connecting",
@@ -206,6 +222,7 @@ export const initialState: AppState = {
   speechUsd: 0,
   voiceDrops: 0,
   unusedCalls: { count: 0, costUsd: 0 },
+  byok: noByok,
 };
 
 export type Action =
@@ -219,7 +236,9 @@ export type Action =
   // Voice status moves only on what the voice link dispatches. It knows which start of voice an
   // event belongs to, and the events alone do not say.
   | { type: "voice"; status: Voice["status"]; notice?: string | null; bargeIn?: boolean }
-  | { type: "voice-latency"; turnId: string; ms: number };
+  | { type: "voice-latency"; turnId: string; ms: number }
+  // Keys handed to the server, which answers with `keys.status`.
+  | { type: "keys-sent" };
 
 /** Hand a message that was not accepted back to the composer. */
 function unsend(state: AppState): AppState {
@@ -261,6 +280,8 @@ export function reduce(state: AppState, action: Action): AppState {
     }
     case "dismiss":
       return { ...state, notice: null, voice: { ...state.voice, notice: null } };
+    case "keys-sent":
+      return { ...state, byok: { ...state.byok, checking: true, problems: [] } };
     case "voice":
       return {
         ...state,
@@ -342,7 +363,13 @@ function applyEvent(state: AppState, e: ServerEvent): AppState {
       faultInjection: e.fault_injection,
       // A new connection has no voice: the server's side of it went with the old one.
       voice: { ...noVoice, offered: e.voice, notice: same ? state.voice.notice : null },
+      byok: { on: e.byok, providers: e.providers, keys: e.keys, checking: false, problems: [] },
     };
+  }
+  if (e.type === "keys.status") {
+    // Voice comes with a Deepgram key, where visitors bring their own.
+    const voice = state.byok.on ? { ...state.voice, offered: e.state.voice } : state.voice;
+    return { ...state, voice, byok: { ...state.byok, keys: e.state, checking: false, problems: e.problems } };
   }
   // The voice link acts on these for the start of voice they belong to, and tells the page.
   if (e.type === "voice.started" || e.type === "voice.stopped") return state;
@@ -358,6 +385,11 @@ function applyEvent(state: AppState, e: ServerEvent): AppState {
   }
   if (e.type === "error") {
     const next = { ...state, notice: e.message };
+    if (e.code === "bad_message" && state.byok.checking) {
+      // The server could not read the keys, so it will send no word on them.
+      const problems = ["The server could not read those keys. Paste each one again."];
+      return { ...next, notice: null, byok: { ...state.byok, checking: false, problems } };
+    }
     if (e.code === "not_found") {
       // The answer names its passage. One from a server that names none is about every passage
       // still loading.
@@ -647,7 +679,7 @@ function applyToTurn(before: Turn, e: ServerEvent): Turn {
       return {
         ...t,
         status: "failed",
-        failure: { code: e.code, message: e.message, retryable: e.retryable },
+        failure: { code: e.code, message: e.message, retryable: e.retryable, status: e.status },
         resumable: e.retryable,
         totalMs: e.total_ms,
         phase: null,

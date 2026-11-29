@@ -133,9 +133,11 @@ class Retriever:
         self.candidates = candidates
         self.probe = probe
 
-    async def warm(self) -> None:
-        """Load the models that run in this process, so the first search does not wait for them."""
-        for model in (self.embedder, self.reranker):
+    async def warm(self, *, reranker: bool = True) -> None:
+        """Load the models that run in this process, so the first search does not wait for them.
+
+        `reranker` False loads the embedder only, for a reranker that may never be needed."""
+        for model in (self.embedder, self.reranker) if reranker else (self.embedder,):
             warm = getattr(model, "warm", None)
             if warm is not None:
                 await warm()

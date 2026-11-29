@@ -118,6 +118,28 @@ The repo's `Dockerfile` does the same in an image that runs as a user who owns n
 
 Starting does the migrations and loads the help center. A lock makes a second container that starts at the same moment wait instead of doing the work twice.
 
+### Visitors bring their own keys
+
+`BYOK=true` makes a deployment that holds no model or speech key, for a public demo that should not run on your credit. Each visitor gives the page a key for one of the providers the server lists, and a Deepgram key for voice if they want it. The README's [Bring your own key](../README.md#bring-your-own-key) says what happens to a key.
+
+```sh
+BYOK=true
+# The model lines of .env.example stay, without keys: on OpenRouter they are the visitor's
+# defaults, and the visitor may name others. The reranker runs on the visitor's OpenRouter key.
+RERANK_MODEL=openrouter:cohere/rerank-5-pro
+GATE_LOW=-0.2
+GATE_HIGH=0.5
+GATE_GAP=1.5
+# Leave out OPENROUTER_API_KEY, DEEPGRAM_API_KEY and both daily budgets. Given anyway, they are
+# dropped when the settings load.
+```
+
+The other settings of a public address above still apply. Three more things:
+
+- `EMBED_MODEL` has to be a local model. Starting embeds the help center, and the deployment has no key to do it with. The settings refuse a hosted one.
+- Visitors on other providers get the local reranker of `BYOK_LOCAL_RERANK_MODEL`, with `BYOK_LOCAL_GATE_LOW`, `_HIGH` and `_GAP` as its thresholds. The `Dockerfile` puts that model into the image. `BYOK_PROVIDERS` replaces the list of providers, as JSON in the shape of `ByokProvider` in `config.py`. `BYOK_CHECKS_PER_HOUR` limits key checks per address.
+- Give it a database of its own. A deployment on its own keys counts every conversation's stored cost against its daily budget, so a deployment with BYOK on that shares its database would spend that budget.
+
 ### Demo accounts
 
 Each session gets a private copy of this data. A refund in one session does not exist in the next.

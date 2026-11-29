@@ -18,6 +18,7 @@ from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ValidationError
 
+from supportagent import byok
 from supportagent.api.desk import serve_desk
 from supportagent.api.hub import Hubs, SessionHub, Subscription, TooManyClients, TooManySessions
 from supportagent.api.limits import Allowance, Budget, Counter, SlidingWindow, client_address
@@ -25,6 +26,8 @@ from supportagent.api.protocol import (
     CLIENT_ADAPTER,
     FaultInject,
     Hello,
+    KeysClear,
+    KeysSet,
     PassageGet,
     TraceGet,
     TurnCancel,
@@ -35,6 +38,7 @@ from supportagent.api.protocol import (
     VoiceStart,
     VoiceStop,
 )
+from supportagent.byok import Clients, KeyChecker, Refused
 from supportagent.config import Settings, get_settings
 from supportagent.crm import world as worlds
 from supportagent.desk.store import workspace_id
@@ -42,6 +46,7 @@ from supportagent.eventlog import LEASE_S
 from supportagent.events import (
     TURN_ENDED,
     CustomerSummary,
+    KeysStatus,
     PassageDetail,
     ProtocolError,
     SessionCaughtUp,
@@ -49,6 +54,7 @@ from supportagent.events import (
     Ticket,
     TraceList,
 )
+from supportagent.kb.factory import HOSTED
 from supportagent.kb.retrieval import may_read
 from supportagent.runtime import Runtime, open_runtime
 from supportagent.voice.deepgram import SpeechConfig, SpeechError
@@ -182,17 +188,30 @@ async def _receive(socket: WebSocket) -> str | bytes:
     return text if text is not None else message.get("bytes") or b""
 
 
-def create_app(rt: Runtime | None = None, settings: Settings | None = None) -> FastAPI:
-    """Build the app. Tests pass a ready runtime. In production the app opens its own."""
+def create_app(
+    rt: Runtime | None = None,
+    settings: Settings | None = None,
+    *,
+    byok_clients: Clients | None = None,
+) -> FastAPI:
+    """Build the app. Tests pass a ready runtime, and for an app where visitors bring their own
+    keys, the HTTP clients their requests go through. In production the app opens its own."""
     settings = settings or get_settings()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async with _serving_runtime(rt, settings) as runtime:
             hubs = app.state.hubs = Hubs(runtime, settings.max_sessions)
+            # Where visitors bring their own keys, each pays for their own calls, and the
+            # budgets for what the operator pays do not apply. The settings drop them already.
+            own = not settings.byok
             app.state.budget = Budget(
-                runtime.pool, settings.daily_budget_usd, settings.daily_speech_budget_usd
+                runtime.pool,
+                settings.daily_budget_usd if own else None,
+                settings.daily_speech_budget_usd if own else None,
             )
+            clients = byok_clients or (Clients.open() if settings.byok else None)
+            app.state.keys = KeyChecker(settings, clients) if clients and settings.byok else None
             purge = (
                 asyncio.create_task(_purge_forever(runtime, hubs, settings.session_ttl_hours))
                 if settings.session_ttl_hours is not None
@@ -205,8 +224,12 @@ def create_app(rt: Runtime | None = None, settings: Settings | None = None) -> F
                     purge.cancel()
                     with suppress(asyncio.CancelledError):
                         await purge
+                for task in warming:
+                    task.cancel()
                 # Turns still running are stopped and stored while the database is still there.
                 await hubs.close()
+                if clients is not None and byok_clients is None:
+                    await clients.aclose()
 
     # No interactive docs and no schema: the app has one public route, and listing its internals
     # helps nobody who should be here.
@@ -215,7 +238,10 @@ def create_app(rt: Runtime | None = None, settings: Settings | None = None) -> F
     )
     new_sessions = SlidingWindow(settings.max_new_sessions_per_hour, 3600.0)
     connections = Counter(settings.max_connections_per_address)
-    speech = SpeechConfig.from_settings(settings)  # None: this server has no voice
+    speech = SpeechConfig.from_settings(settings)  # None: this server has no voice of its own
+    # Keys checked with their providers, per address. See Settings.byok_checks_per_hour.
+    key_checks = SlidingWindow(settings.byok_checks_per_hour, 3600.0)
+    warming: list[asyncio.Task[None]] = []  # the load of the local reranker, once started
     voice_limits = VoiceLimits(
         max_seconds=settings.voice_max_seconds,
         idle_seconds=settings.voice_idle_seconds,
@@ -369,7 +395,10 @@ def create_app(rt: Runtime | None = None, settings: Settings | None = None) -> F
                 busy=busy,
                 resumable=not busy and bool(state.next) and hub.log.heard is None,
                 fault_injection=settings.fault_injection,
-                voice=speech is not None,
+                voice=hub.speech_key is not None if settings.byok else speech is not None,
+                byok=settings.byok,
+                providers=byok.options(settings) if settings.byok else [],
+                keys=hub.keys if settings.byok else None,
             )
             pump = asyncio.create_task(
                 _pump(
@@ -433,6 +462,10 @@ def create_app(rt: Runtime | None = None, settings: Settings | None = None) -> F
                 elif isinstance(message, VoiceInterrupt):
                     if voice is not None:
                         voice.interrupt(message.played_ms, message.epoch)
+                elif isinstance(message, KeysSet):
+                    await _on_keys(hub, message, visitor, tell, refuse)
+                elif isinstance(message, KeysClear):
+                    await _on_keys_clear(hub, refuse)
                 else:
                     refuse("bad_message", "hello is only valid as the first message")
                 if hub.gone:
@@ -455,6 +488,57 @@ def create_app(rt: Runtime | None = None, settings: Settings | None = None) -> F
 
     Refuse = Callable[..., None]
 
+    async def _on_keys(
+        hub: SessionHub,
+        message: KeysSet,
+        visitor: str,
+        tell: Callable[[BaseModel], None],
+        refuse: Refuse,
+    ) -> None:
+        """Run the conversation on the visitor's keys, once their providers have taken them.
+
+        Every window of the conversation hears of the change. Keys that were not taken are
+        reported to the window that sent them, and the conversation keeps what it had.
+        """
+        checker: KeyChecker | None = app.state.keys
+        if checker is None:
+            refuse("not_allowed", "this server runs on keys of its own")
+            return
+        outcome = checker.remembered(message)
+        if outcome is None:
+            # A check with the providers counts against the visitor's address. Keys checked a
+            # few minutes ago do not, so a page that reconnects is not turned away.
+            if not key_checks.allow(visitor):
+                problem = "Too many keys were checked from your address in the last hour. Try again later."
+                tell(KeysStatus(state=hub.key_state, problems=[problem]))
+                return
+            outcome = await checker.check(message)
+        if isinstance(outcome, Refused):
+            tell(KeysStatus(state=hub.key_state, problems=outcome.problems))
+            return
+        keyed = byok.session_runtime(app.state.hubs.rt, settings, outcome.setup, checker.clients)
+        given = outcome.setup.deepgram_key
+        speech_key = given.get_secret_value() if given else None
+        if hub.voice is not None and speech_key != hub.speech_key:
+            await hub.voice.stop("replaced", "your keys changed")
+        hub.use_keys(keyed, outcome.state, speech_key)
+        hub.broadcast(KeysStatus(state=outcome.state))
+        if outcome.setup.reranker is None and not warming:
+            # The local reranker serves visitors on a provider without one, and loads the
+            # first time one of them comes. Before their first question, as a rule.
+            warming.append(asyncio.create_task(_warm(app.state.hubs.rt)))
+
+    async def _on_keys_clear(hub: SessionHub, refuse: Refuse) -> None:
+        """Forget the conversation's keys, and stop what runs on them."""
+        if app.state.keys is None:
+            refuse("not_allowed", "this server runs on keys of its own")
+            return
+        if hub.voice is not None:
+            await hub.voice.stop("replaced", "your keys were removed")
+        hub.forget_keys()
+        hub.cancel()  # a turn keeps the models it began with, so it is stopped
+        hub.broadcast(KeysStatus(state=hub.key_state))
+
     async def _on_message(
         hub: SessionHub, budget: Budget, message: UserMessage, refuse: Refuse
     ) -> None:
@@ -475,6 +559,8 @@ def create_app(rt: Runtime | None = None, settings: Settings | None = None) -> F
         A spoken message meets the same limits as a typed one, except that speech may arrive
         while a turn runs: the customer has then spoken over it, and voice stops that turn.
         """
+        if settings.byok and not hub.key_ready:
+            return "keys_needed", "add an API key to run the assistant"
         if len(text) > settings.max_message_chars:
             return "too_long", f"at most {settings.max_message_chars} characters"
         if not text.strip():
@@ -506,8 +592,14 @@ def create_app(rt: Runtime | None = None, settings: Settings | None = None) -> F
         def no(code: str, why: str) -> None:
             refuse(code, why, message.attempt)
 
-        if speech is None:
+        if settings.byok:
+            if hub.speech_key is None:
+                return no("voice_unavailable", "add a Deepgram key to talk to the assistant")
+            config = SpeechConfig.with_key(settings, hub.speech_key)
+        elif speech is None:
             return no("voice_unavailable", "it is not set up on this server")
+        else:
+            config = speech
         if not voice_starts.allow(visitor):
             return no("voice_unavailable", "it was turned on too often, try again in a minute")
         if await budget.exhausted():
@@ -550,7 +642,7 @@ def create_app(rt: Runtime | None = None, settings: Settings | None = None) -> F
         voice = VoiceSession(
             hub,
             subscription,
-            speech,
+            config,
             dataclasses.replace(voice_limits, max_seconds=min(voice_limits.max_seconds, left)),
             admit=admit,
             spend=spend,
@@ -587,6 +679,9 @@ def create_app(rt: Runtime | None = None, settings: Settings | None = None) -> F
         """Pick an unfinished turn up, within the limits a new message would also meet."""
         if hub.busy:
             refuse("turn_in_progress", "wait for the current turn to finish")
+            return
+        if settings.byok and not hub.key_ready:
+            refuse("keys_needed", "add an API key to run the assistant")
             return
         can = await hub.resumable()
         used = await hub.retries_used() if can else 0
@@ -657,6 +752,17 @@ async def _serving_runtime(rt: Runtime | None, settings: Settings) -> AsyncItera
         yield rt
         return
     async with open_runtime(settings) as opened:
-        # Load the local models before the first request, not during it.
-        await opened.retriever.warm()
+        # Load the local models before the first request, not during it. Where visitors bring
+        # their own keys and the reranker is hosted, the local one serves only visitors on
+        # another provider, and loads when the first of them sets keys.
+        await opened.retriever.warm(
+            reranker=not (settings.byok and settings.rerank_model.startswith(HOSTED))
+        )
         yield opened
+
+
+async def _warm(rt: Runtime) -> None:
+    try:
+        await rt.retriever.warm()
+    except Exception:
+        logger.exception("loading the local reranker failed")

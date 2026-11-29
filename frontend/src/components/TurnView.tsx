@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useState } from "react";
 
+import { KEY_FAILURES } from "@/lib/keys";
 import { BAND_LABELS, CASE_LABELS, FAILURE_LABELS, PLAN_LABELS, TICKET_REASONS, TOOL_LABELS, formatCost, formatCount, formatMs, shortModel } from "@/lib/labels";
 import type { CaseUpdated, RetrievalHit, Ticket } from "@/lib/protocol";
 import { type Passage, type Step, type ToolStep, type Turn, type TurnStatus, hasTrace, heardOf, totalCost, turnUsage } from "@/lib/state";
@@ -225,9 +226,10 @@ interface Props {
   voiceOn: boolean; // voice is on in the page
   updates: CaseUpdated[]; // what the service desk has told this conversation, oldest first
   onDesk: (ticketId: string) => void; // show a ticket at the service desk
+  ownKeys: boolean; // the conversation runs on the visitor's own keys
 }
 
-export function TurnView({ turn, status, canRetry, onRetry, onInspect, passages, onPassage, voiceOn, updates, onDesk }: Props) {
+export function TurnView({ turn, status, canRetry, onRetry, onInspect, passages, onPassage, voiceOn, updates, onDesk, ownKeys }: Props) {
   const [openSource, setOpenSource] = useState<number | null>(null);
   const running = status === "running";
   const text = turn.answer?.text ?? turn.streaming;
@@ -351,7 +353,9 @@ export function TurnView({ turn, status, canRetry, onRetry, onInspect, passages,
                 ? "Something went wrong on our side. Your conversation is saved."
                 : turn.verdict?.verdict === "skipped"
                   ? "The answer could not be checked against the help center, so it was held back. Trying again runs the check."
-                  : `No model answered (${turn.failure?.message ?? "unknown"}). Your conversation is saved, and trying again picks up where it stopped.`
+                  : ownKeys && turn.failure?.status != null && KEY_FAILURES[turn.failure.status]
+                    ? `${KEY_FAILURES[turn.failure.status]} Change it with Key, under the message field, then try again. Your conversation is saved.`
+                    : `No model answered (${turn.failure?.message ?? "unknown"}). Your conversation is saved, and trying again picks up where it stopped.`
             }
             action={canRetry ? "Try again" : null}
             onAction={onRetry}

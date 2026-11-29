@@ -1,11 +1,12 @@
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { ACCOUNTS, type DemoAccount } from "@/lib/demo";
-import { type AppState, shownStatus } from "@/lib/state";
+import { providerLabel } from "@/lib/keys";
+import { type AppState, type Byok, shownStatus } from "@/lib/state";
 
 import { CaseUpdate } from "./CaseUpdate";
 import { TurnView } from "./TurnView";
-import { Caption, Card, Eyebrow, Glyph, Spinner } from "./ui";
+import { Button, Caption, Card, Eyebrow, Glyph, Spinner } from "./ui";
 
 /** Openers that show one behaviour each. The accounts are invented and public. */
 const STARTERS = [
@@ -24,7 +25,70 @@ const STARTERS = [
   { label: "Ask for a person", shows: "Ticket for the service desk", text: "I'd like to talk to a person about a contract question." },
 ];
 
-function Welcome({ onSay, onAccount, ready }: { onSay: (text: string) => void; onAccount: (account: DemoAccount) => void; ready: boolean }) {
+/** "OpenRouter, OpenAI or Groq". */
+function either(names: string[]): string {
+  return names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`;
+}
+
+/**
+ * On a server that holds no keys of its own: what the conversation runs on, or how to give it a
+ * key. Shown above the starters, which open the keys dialog until a key has been taken.
+ */
+function KeysCard({ byok, onKeys }: { byok: Byok; onKeys: () => void }) {
+  const keys = byok.keys;
+  const label = providerLabel(keys, byok.providers);
+  if (keys?.ready && label) {
+    return (
+      <Card className="flex flex-wrap items-center gap-12 px-16 py-12">
+        <Glyph name="check" className="text-terminal-green" />
+        <p className="min-w-0 flex-1 text-body-sm text-charcoal">
+          Running on your {label} key: <span className="break-all font-mono text-caption text-obsidian">{keys.agent_model}</span>
+          {keys.voice ? ", with voice" : ""}.
+        </p>
+        <Button size="sm" variant="quiet" onClick={onKeys}>
+          Change
+        </Button>
+      </Card>
+    );
+  }
+  return (
+    <Card className="flex flex-col gap-12 p-16">
+      <Caption>Bring your own key</Caption>
+      <p className="text-body-sm text-charcoal">
+        This copy of the demo has no model keys of its own. Add a key for {either(byok.providers.map((p) => p.label))}, and every reply
+        runs on your account, at your provider&apos;s prices. Add a Deepgram key as well to talk to it.
+      </p>
+      {byok.checking ? (
+        <p role="status" className="flex items-center gap-8 text-body-sm text-stone">
+          <Spinner /> Checking the keys this browser kept…
+        </p>
+      ) : byok.problems.length > 0 ? (
+        <p role="alert" className="flex items-start gap-8 text-body-sm text-obsidian">
+          <Glyph name="alert" className="mt-2" /> {byok.problems[0]}
+        </p>
+      ) : null}
+      <div>
+        <Button variant="primary" onClick={onKeys}>
+          <Glyph name="key" /> Add your API key
+        </Button>
+      </div>
+    </Card>
+  );
+}
+
+function Welcome({
+  onSay,
+  onAccount,
+  ready,
+  byok,
+  onKeys,
+}: {
+  onSay: (text: string) => void;
+  onAccount: (account: DemoAccount) => void;
+  ready: boolean;
+  byok: Byok;
+  onKeys: () => void;
+}) {
   return (
     <div className="mx-auto flex w-full max-w-640 flex-col gap-24 pb-40 pt-40 max-sm:pt-24">
       <div className="flex flex-col gap-16">
@@ -35,6 +99,7 @@ function Welcome({ onSay, onAccount, ready }: { onSay: (text: string) => void; o
           cannot settle goes to a person at the service desk, with a record of what it tried.
         </p>
       </div>
+      {byok.on ? <KeysCard byok={byok} onKeys={onKeys} /> : null}
       <Card className="flex flex-col overflow-hidden">
         <Caption className="px-16 pb-8 pt-16">Try one</Caption>
         <ul className="flex flex-col">
@@ -88,9 +153,10 @@ interface Props {
   onInspect: (turnId: string) => void;
   onPassage: (chunkId: string) => void;
   onDesk: (ticketId: string) => void;
+  onKeys: () => void; // open the dialog for the visitor's own keys
 }
 
-export function Conversation({ state, onSay, onAccount, onRetry, onInspect, onPassage, onDesk }: Props) {
+export function Conversation({ state, onSay, onAccount, onRetry, onInspect, onPassage, onDesk, onKeys }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true); // the reader is at the bottom, so new text may pull the view down
   const turnCount = state.turns.length;
@@ -130,6 +196,7 @@ export function Conversation({ state, onSay, onAccount, onRetry, onInspect, onPa
         voiceOn={state.voice.status === "on"}
         updates={state.updates}
         onDesk={onDesk}
+        ownKeys={state.byok.on}
       />
     ),
   }));
@@ -147,7 +214,7 @@ export function Conversation({ state, onSay, onAccount, onRetry, onInspect, onPa
     >
       {empty ? (
         <div className="px-24 max-sm:px-16">
-          <Welcome onSay={onSay} onAccount={onAccount} ready={ready && !state.busy} />
+          <Welcome onSay={onSay} onAccount={onAccount} ready={ready && !state.busy} byok={state.byok} onKeys={onKeys} />
         </div>
       ) : (
         <div className="mx-auto flex w-full max-w-760 flex-col gap-32 px-24 pb-32 pt-32 max-sm:px-16">

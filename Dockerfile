@@ -19,8 +19,11 @@ COPY kb kb
 RUN cd backend && uv sync --frozen --no-dev
 
 # The small embedding model goes into the image, so a start does not wait for a download. The
-# reranker is hosted in production and is not baked in.
+# reranker is hosted in production. Where visitors bring their own keys, the ones on a provider
+# other than OpenRouter get this small one instead, which runs in the process. It goes into the
+# image too, and loads when the first of them comes.
 RUN python -c "from fastembed import TextEmbedding; list(TextEmbedding('BAAI/bge-small-en-v1.5').embed(['warm up']))"
+RUN python -c "from fastembed.rerank.cross_encoder import TextCrossEncoder; list(TextCrossEncoder('Xenova/ms-marco-MiniLM-L-12-v2').rerank('warm up', ['warm up']))"
 
 # The app runs as a user that owns nothing but the model cache it reads.
 RUN useradd --system --uid 10001 --no-create-home app && chown -R app /app/.cache

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
+import { type OwnKeys, forgetKeys, keysMessage, loadKeys, saveKeys } from "./keys";
 import type { ClientMessage, FaultInject, ServerEvent } from "./protocol";
 import { planAfterClose } from "./reconnect";
 import { type AppState, initialState, reduce } from "./state";
@@ -64,6 +65,13 @@ export interface Session {
   requestTraces(turnId: string): void;
   /** Ask for the text of a passage that a search of this conversation returned. */
   requestPassage(chunkId: string): void;
+  /** The visitor's own keys, on a server that holds none of its own. */
+  keys: {
+    /** Keep the keys in this browser and hand them to the server. False when not connected. */
+    set(keys: OwnKeys): boolean;
+    /** Forget the keys here and on the server. */
+    forget(): void;
+  };
   voice: {
     /** Turn the microphone on. The browser may ask the visitor first. */
     start(): void;
@@ -171,6 +179,13 @@ export function useSession(): Session {
         // The server turning down this page's start of voice is reported by the voice link.
         if (voice.handle(event)) return;
         dispatch({ type: "event", event });
+        // A server that holds no keys of its own needs the visitor's on every connection. The
+        // ones this browser keeps go at once. They are checked again only if they changed.
+        const own = event.type === "session.ready" && event.byok ? loadKeys() : null;
+        if (own) {
+          ws.send(JSON.stringify(keysMessage(own)));
+          dispatch({ type: "keys-sent" });
+        }
         for (const chunkId of askAgain) {
           ws.send(JSON.stringify({ type: "passage.get", chunk_id: chunkId }));
           dispatch({ type: "looked", chunkId });
@@ -281,6 +296,21 @@ export function useSession(): Session {
     [send],
   );
 
+  const setKeys = useCallback(
+    (keys: OwnKeys): boolean => {
+      saveKeys(keys);
+      if (!send(keysMessage(keys))) return false;
+      dispatch({ type: "keys-sent" });
+      return true;
+    },
+    [send],
+  );
+  const dropKeys = useCallback(() => {
+    forgetKeys();
+    send({ type: "keys.clear" });
+  }, [send]);
+  const keys = useMemo(() => ({ set: setKeys, forget: dropKeys }), [setKeys, dropKeys]);
+
   const speech = useMemo(
     () => ({
       start: () => void voice.start(),
@@ -292,5 +322,5 @@ export function useSession(): Session {
     [voice],
   );
 
-  return { state, say, retry, cancel, inject, startOver, dismiss, reconnect, requestTraces, requestPassage, voice: speech };
+  return { state, say, retry, cancel, inject, startOver, dismiss, reconnect, requestTraces, requestPassage, keys, voice: speech };
 }

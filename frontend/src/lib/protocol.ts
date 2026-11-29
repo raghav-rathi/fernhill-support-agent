@@ -72,6 +72,29 @@ export interface GuardrailVerdict {
   ms: number;
 }
 
+/** What a conversation runs on, where visitors bring their own keys. No key is in here. */
+export interface KeyState {
+  ready: boolean;
+  provider: string | null;
+  agent_model: string | null;
+  fallback_model: string | null;
+  judge_model: string | null;
+  reranker: "hosted" | "local" | null;
+  voice: boolean;
+  credit_usd: number | null;
+  notes: string[];
+}
+
+/** The answer to `keys.set` and `keys.clear`, and news of keys set in another window. `problems` says why the keys just sent were not taken. The conversation then runs on what it ran on before, which `state` describes. */
+export interface KeysStatus {
+  seq: number;
+  ts: number;
+  turn_id: string | null;
+  type: "keys.status";
+  state: KeyState;
+  problems: string[];
+}
+
 export interface LlmDelta {
   seq: number;
   ts: number;
@@ -179,10 +202,21 @@ export interface ProtocolError {
   ts: number;
   turn_id: string | null;
   type: "error";
-  code: "bad_message" | "turn_in_progress" | "nothing_to_retry" | "nothing_to_cancel" | "too_long" | "rate_limited" | "not_allowed" | "too_many_retries" | "budget_exhausted" | "failed_to_start" | "session_expired" | "not_found" | "voice_unavailable";
+  code: "bad_message" | "turn_in_progress" | "nothing_to_retry" | "nothing_to_cancel" | "too_long" | "rate_limited" | "not_allowed" | "too_many_retries" | "budget_exhausted" | "failed_to_start" | "session_expired" | "not_found" | "voice_unavailable" | "keys_needed";
   message: string;
   client_id: string | null;
   chunk_id: string | null;
+}
+
+/** A chat provider a visitor may bring a key for, as the page offers it. */
+export interface ProviderOption {
+  id: string;
+  label: string;
+  key_url: string;
+  agent_model: string;
+  judge_model: string;
+  hosted_reranker: boolean;
+  measured: boolean;
 }
 
 export interface RetrievalHit {
@@ -234,6 +268,9 @@ export interface SessionReady {
   resumable: boolean;
   fault_injection: boolean;
   voice: boolean;
+  byok: boolean;
+  providers: ProviderOption[];
+  keys: KeyState | null;
 }
 
 export interface SessionState {
@@ -369,6 +406,7 @@ export interface TurnFailed {
   message: string;
   retryable: boolean;
   total_ms: number;
+  status: number | null;
 }
 
 export interface TurnFinished {
@@ -494,7 +532,8 @@ export type ServerEvent =
   | VoiceStopped
   | VoiceState
   | VoicePlayback
-  | SttPartial;
+  | SttPartial
+  | KeysStatus;
 
 /** Queue a failure for the next model or tool calls of this session, to show how it recovers. The server acts on it only when fault injection is switched on in its settings. */
 export interface FaultInject {
@@ -510,6 +549,21 @@ export interface Hello {
   session_id?: string | null;
   last_seq?: number;
   workspace?: string | null;
+}
+
+/** Forget this conversation's keys. A turn that runs on them is stopped. */
+export interface KeysClear {
+  type: "keys.clear";
+}
+
+/** Run this conversation on the visitor's own keys, on a server that holds none of its own. `provider` is the ID of one of the providers `session.ready` lists. An empty model name takes that provider's suggestion. `deepgram_key` turns voice on, and is optional. The server checks the keys with their providers and answers with `keys.status`: the state the conversation now runs on, or the problems it found. The keys are in no answer, in nothing stored and in no log. The server holds them in memory while a page has the conversation open, so a page that reconnects sends them again. */
+export interface KeysSet {
+  type: "keys.set";
+  provider: string;
+  api_key: string;
+  agent_model?: string;
+  judge_model?: string;
+  deepgram_key?: string | null;
 }
 
 /** Ask for the text of a help center passage. The server answers with `passage.detail`, and only for a passage that a search of this conversation handed to the model. */
@@ -580,7 +634,9 @@ export type ClientMessage =
   | VoiceStart
   | VoiceStop
   | VoicePlayhead
-  | VoiceInterrupt;
+  | VoiceInterrupt
+  | KeysSet
+  | KeysClear;
 
 export interface AccountChange {
   field: string;

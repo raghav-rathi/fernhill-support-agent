@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import httpx
 import psycopg
 
-from supportagent import db
+from supportagent import byok, db
 from supportagent.config import ModelSettings, Settings, get_settings, same_model
 
 HOSTS = {
@@ -58,9 +58,12 @@ async def _check_host(client: httpx.AsyncClient, name: str, url: str) -> tuple[b
 def _describe(settings: Settings, spec: ModelSettings) -> str:
     """One model as the app will call it. The key itself is never printed."""
     host = urlsplit(spec.base_url or settings.openrouter_base_url).netloc
-    key = (
-        "own key" if spec.api_key else "OpenRouter key" if settings.openrouter_api_key else "NO KEY"
-    )
+    if settings.byok:
+        key = "the visitor's key"
+    elif spec.api_key:
+        key = "own key"
+    else:
+        key = "OpenRouter key" if settings.openrouter_api_key else "NO KEY"
     priced = spec.input_price is not None and spec.output_price is not None
     price = f"${spec.input_price}/{spec.output_price} per M" if priced else "no price"
     options = [f"extra_body={spec.extra_body}"] if spec.extra_body else []
@@ -72,14 +75,24 @@ def _describe(settings: Settings, spec: ModelSettings) -> str:
 def model_report(settings: Settings) -> list[tuple[str, str]]:
     """Lines about the configured models, each with a level: ok, warn or FAIL."""
     lines: list[tuple[str, str]] = []
+    if settings.byok:
+        lines.append(
+            ("ok", "BYOK: conversations run on their visitors' keys, never on the server's")
+        )
+        for provider in byok.providers(settings):
+            host = urlsplit(provider.base_url).netloc
+            suggested = f"{provider.agent_model or '?'} and {provider.judge_model or '?'}"
+            lines.append(
+                ("ok", f"a visitor may choose {provider.label} at {host}, suggested {suggested}")
+            )
     slots = (("agent", settings.llm), ("fallback", settings.fallback), ("judge", settings.judge))
     for name, spec in slots:
         if spec is not None:
             lines.append(("ok", f"{name} model: {_describe(settings, spec)}"))
     if settings.llm is None:
-        lines.append(("FAIL", "no agent model: set LLM__MODEL"))
+        lines.append(("warn" if settings.byok else "FAIL", "no agent model: set LLM__MODEL"))
     if settings.judge is None:
-        level = "warn" if settings.allow_unchecked_answers else "FAIL"
+        level = "warn" if settings.allow_unchecked_answers or settings.byok else "FAIL"
         lines.append((level, "no grounding judge: answers would go out unchecked"))
     elif settings.llm and same_model(settings.judge, settings.llm, settings.openrouter_base_url):
         lines.append(("warn", "the judge is the agent's own model: fine for development only"))
@@ -112,8 +125,11 @@ async def main() -> int:
         "OPENROUTER_API_KEY": settings.openrouter_api_key,
         "DEEPGRAM_API_KEY": settings.deepgram_api_key,
     }
-    for name, value in keys.items():
-        print(("ok   " if value else "warn ") + f"{name} {'set' if value else 'not set'}")
+    if settings.byok:
+        print("ok   OPENROUTER_API_KEY and DEEPGRAM_API_KEY are ignored: visitors bring their own")
+    else:
+        for name, value in keys.items():
+            print(("ok   " if value else "warn ") + f"{name} {'set' if value else 'not set'}")
     if settings.secret_key is None:
         print("warn SECRET_KEY not set: PIN hashes are salted by the session only")
     failed = not all(ok for ok, _ in results) or any(level == "FAIL" for level, _ in models)
