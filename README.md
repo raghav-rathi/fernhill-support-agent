@@ -131,12 +131,14 @@ A search is one embedding, one SQL statement and one rerank call. The SQL ranks 
 | Check | Result |
 |---|---|
 | Tests | 616 backend and 133 frontend pass in CI. They run the real graph, tools, database and retrieval against a scripted model. |
+| Bake-off of six candidate models | Gemma 4 31B passed 164 of 165 scripted conversations with a median tool chain of 2.0 s, and is the agent model |
 | 55 scripted conversations, once | 55 passed. The approved answer came after 2.4 s at the median and 7.4 s at the 95th percentile. |
 | Grounding judge on 54 replies with known verdicts, once | No miss on 27 seeded errors and no false alarm on 27 correct replies |
 | Retrieval with the hosted reranker | The right section is first for 69 of 74 answerable questions and in the top five for all 74 |
 | Scope gate on 110 questions | 1 of 74 answerable questions escalated, 0 of 9 off-topic questions accepted |
 | Voice, first sound after the caller stops, replies without a tool | 0.95 s at the median and 1.95 s at the 95th percentile, over 40 turns |
 | Voice, playback paused after the caller speaks over a reply | 0.19 s, in 10 of 10 |
+| Voice, an account number and PIN said with pauses, 20 clips | None cut into pieces. The right number reached the tool in 19. |
 
 Read these with care. One author wrote the scenarios, the judge cases and the prompts, and the gate was tuned on the questions it is reported on. The voice figures come from scripted callers with synthetic speech. Nobody has tested voice with a person on loudspeakers yet. [docs/evals.md](docs/evals.md) has every figure, how to rerun it, and what it does not show.
 
