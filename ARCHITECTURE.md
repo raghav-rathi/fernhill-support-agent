@@ -1,6 +1,6 @@
 # Architecture
 
-How the support agent is built, and why it is built that way. The [README](README.md) says how to run it, what the page does and what was measured. This file is the map.
+How the support agent is built, and why it is built that way. The [README](README.md) says what it is and how to start. [docs/](docs) has how to run it, what each part does in detail and what was measured. This file is the map.
 
 ## The system in one picture
 

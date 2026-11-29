@@ -2,6 +2,7 @@
 name = "supportagent"
 version = "0.1.0"
 description = "Customer support agent with chat and voice on one session"
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.165.0",

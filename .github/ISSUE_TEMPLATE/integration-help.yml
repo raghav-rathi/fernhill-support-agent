@@ -1,0 +1,37 @@
+name: Integration request
+description: You want to run the agent for your own product and would like help
+title: "Integration: "
+labels: ["integration"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Say what you run today and what you want the agent to do. The integration guide in docs/INTEGRATION.md lists what an integration touches.
+        If you would rather not describe your systems in public, write only the first field and leave a way to reach you.
+  - type: textarea
+    id: product
+    attributes:
+      label: Your product and its support today
+      description: What you sell, how customers reach support now, and roughly how many conversations a month.
+    validations:
+      required: true
+  - type: textarea
+    id: systems
+    attributes:
+      label: Systems the agent would talk to
+      description: Billing, CRM, ticketing, help center. Names are enough.
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: What you need
+      options:
+        - label: Chat
+        - label: Voice
+        - label: Tools that act on accounts, such as refunds or changes
+        - label: The service desk, or a hand-off into your own ticket system
+        - label: Deployment
+  - type: textarea
+    id: contact
+    attributes:
+      label: How to reach you
+      description: Optional. An email address or a profile link, if you want the rest of this to happen in private.

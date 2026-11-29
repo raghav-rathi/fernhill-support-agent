@@ -1,0 +1,29 @@
+name: Bug report
+description: Something does not work the way the docs say
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you got.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce it
+      description: The message you sent, the demo account if any, and the steps. For the public demo, the time helps.
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Where
+      description: The public demo, or your own copy at which commit.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Events or logs
+      description: The terminal clients print every event with --verbose. Remove keys and anything private first.
+      render: text

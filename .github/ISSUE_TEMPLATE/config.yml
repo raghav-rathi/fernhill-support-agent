@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question or idea
+    url: https://github.com/raghav-rathi/fernhill-support-agent/discussions
+    about: Ask how something works, or talk through an idea before it is an issue.
+  - name: Security vulnerability
+    url: https://github.com/raghav-rathi/fernhill-support-agent/security/advisories/new
+    about: Report it in private. Please do not open a public issue.
