@@ -223,7 +223,7 @@ export function App() {
             state={state}
             onSay={sendOrKeep}
             onAccount={pickAccount}
-            onRetry={session.retry}
+            onRetry={() => (needKeys ? setKeysOpen(true) : session.retry())} // picking a turn up runs a model too
             onPassage={session.requestPassage}
             onDesk={showAtDesk}
             onInspect={(turnId) => {
