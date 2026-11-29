@@ -40,6 +40,10 @@ class ModelSettings(BaseModel):
     extra_body: dict[str, Any] | None = None  # for example {"reasoning": {"effort": "none"}}
     strict_tools: bool = False
     json_schema: bool = True  # false for an endpoint that rejects structured output
+    # None leaves it to the provider, for a model that refuses the parameter. OpenRouter drops
+    # what a model does not take, so 0 is safe there. It lists no temperature for OpenAI's
+    # reasoning models, which OpenAI itself would then refuse.
+    temperature: float | None = 0.0
     # Dollars per million tokens. Without both, calls on this model report no cost.
     input_price: float | None = None
     output_price: float | None = None
@@ -77,6 +81,7 @@ class ByokProvider(BaseModel):
     # no prices, so the drawer shows no cost.
     openrouter: bool = False
     judge_json_schema: bool = True  # the provider holds a reply to a JSON schema
+    temperature: float | None = 0.0  # for the models of this provider, see ModelSettings
     measured: bool = False  # this project's evals ran on it
 
 

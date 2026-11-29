@@ -21,7 +21,7 @@ class OpenAIChatModel:
         model: str,
         base_url: str,
         api_key: str,
-        temperature: float = 0.0,
+        temperature: float | None = 0.0,
         strict_tools: bool = False,
         json_schema: bool = True,
         extra_body: dict[str, Any] | None = None,
@@ -55,6 +55,9 @@ class OpenAIChatModel:
             http_async_client=http_client,
             stream_usage=True,
             extra_body=extra_body,
+            # This app reads Chat Completions. Left to itself, langchain-openai sends some
+            # OpenAI models to the Responses API, whose messages carry their text differently.
+            use_responses_api=False,
         )
 
     def stream(

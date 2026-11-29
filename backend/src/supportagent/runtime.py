@@ -57,6 +57,7 @@ def build_model(
         api_key=key.get_secret_value(),
         strict_tools=spec.strict_tools,
         json_schema=spec.json_schema,
+        temperature=spec.temperature,
         extra_body=spec.extra_body,
         price=Price(spec.input_price, spec.output_price) if priced else None,
         # This limit only catches a dead connection, so it sits above our own limits.

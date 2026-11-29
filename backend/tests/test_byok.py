@@ -342,7 +342,7 @@ async def test_models_that_turn_down_the_requests_this_app_makes_are_found_at_th
 
 
 async def test_another_provider_gets_the_local_reranker_and_no_prices(checker, pool, retriever):
-    keys, _ = checker
+    keys, providers = checker
     accepted = await keys.check(_request(provider="openai", api_key=OPENAI_KEY))
     assert isinstance(accepted, Accepted)
     setup = accepted.setup
@@ -352,6 +352,11 @@ async def test_another_provider_gets_the_local_reranker_and_no_prices(checker, p
     assert setup.agent.input_price is None and setup.fallback is None
     assert (setup.reranker, accepted.state.reranker) == (None, "local")
     assert any("not been measured" in note for note in accepted.state.notes)
+    # The test requests went to Chat Completions, which is what this app reads, and without
+    # the temperature that OpenAI's reasoning models do not take.
+    tried = [s for s in providers.seen if s.host == "api.openai.com" and s.method == "POST"]
+    assert len(tried) == 2 and {s.path for s in tried} == {"/v1/chat/completions"}
+    assert not any("temperature" in s.body for s in tried)
 
     base = runtime(pool, retriever, NoKeyModel())
     keyed = session_runtime(base, byok_settings(), setup, keys.clients)

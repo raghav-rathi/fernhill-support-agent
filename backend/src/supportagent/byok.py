@@ -81,6 +81,9 @@ PROVIDERS: tuple[ByokProvider, ...] = (
         key_url="https://platform.openai.com/api-keys",
         agent_model="gpt-6-luna",
         judge_model="gpt-6.1-terra",
+        # OpenRouter lists no temperature for either, and OpenAI's API has refused one for its
+        # reasoning models before.
+        temperature=None,
     ),
     ByokProvider(
         id="groq",
@@ -439,6 +442,7 @@ class KeyChecker:
             model=name,
             base_url=provider.base_url,
             json_schema=schema if judge else True,
+            temperature=provider.temperature,
             input_price=listed.input_price if listed else None,
             output_price=listed.output_price if listed else None,
         )
